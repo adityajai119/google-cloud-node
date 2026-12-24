@@ -26,7 +26,11 @@ import {
 } from 'google-auth-library';
 import {Readable, Writable, WritableOptions} from 'stream';
 import AsyncRetry from 'async-retry';
-import {PreconditionOptions, RetryOptions} from './storage.js';
+import {
+  IdempotencyStrategy,
+  PreconditionOptions,
+  RetryOptions,
+} from './storage.js';
 import {buildAsyncRetryOptions} from './storage-transport.js';
 import * as crypto from 'crypto';
 import {GCCL_GCS_CMD_KEY, decorateHeaders} from './nodejs-common/util.js';
@@ -905,7 +909,7 @@ export class Upload extends Writable {
     this.currentInvocationId.uri = idempotencyToken;
 
     // Check if headers already exist before creating new ones
-    const reqOpts: GaxiosOptions = {
+    const reqOpts: GaxiosOptions & {hasPrecondition?: boolean} = {
       method: 'POST',
       url: [this.baseURI, this.bucket, 'o'].join('/'),
       params: Object.assign(
@@ -917,6 +921,13 @@ export class Upload extends Writable {
       ),
       data: metadata,
       headers: reqHeaders,
+      // This request does not go through StorageTransport, which sets
+      // `hasPrecondition` for RetryAlways. Set it here too so
+      // RETRYABLE_ERR_FN_DEFAULT treats the session-start POST as retryable
+      // under RetryAlways.
+      hasPrecondition:
+        this.retryOptions.idempotencyStrategy ===
+        IdempotencyStrategy.RetryAlways,
     };
 
     if (metadata.contentLength) {
