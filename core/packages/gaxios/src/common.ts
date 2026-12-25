@@ -579,6 +579,18 @@ export function defaultErrorRedactor<
   const REDACT =
     '<<REDACTED> - See `errorRedactor` option in `gaxios` for configuration>.';
 
+  // Request body keys that carry credentials or tokens.
+  const sensitiveBodyKeys = [
+    'grant_type',
+    'assertion',
+    'client_secret',
+    'refresh_token',
+    'code',
+    'code_verifier',
+    'subject_token',
+    'access_token',
+  ];
+
   function redactHeaders(headers?: Headers) {
     if (!headers) return;
 
@@ -586,10 +598,12 @@ export function defaultErrorRedactor<
       // any casing of `Authentication`
       // any casing of `Authorization`
       // anything containing secret, such as 'client secret'
+      // anything containing api-key, such as 'X-Goog-Api-Key'
       if (
         /^authentication$/i.test(key) ||
         /^authorization$/i.test(key) ||
-        /secret/i.test(key)
+        /secret/i.test(key) ||
+        /api-key/i.test(key)
       )
         headers.set(key, REDACT);
     });
@@ -604,8 +618,9 @@ export function defaultErrorRedactor<
       const text = obj[key] as string;
 
       if (
-        /grant_type=/i.test(text) ||
-        /assertion=/i.test(text) ||
+        sensitiveBodyKeys.some(param =>
+          text.toLowerCase().includes(`${param}=`),
+        ) ||
         /secret/i.test(text)
       ) {
         (obj[key] as {}) = REDACT;
@@ -623,7 +638,7 @@ export function defaultErrorRedactor<
       ('forEach' in obj && 'set' in obj)
     ) {
       (obj as FormData | URLSearchParams).forEach((_, key) => {
-        if (['grant_type', 'assertion'].includes(key) || /secret/.test(key)) {
+        if (sensitiveBodyKeys.includes(key) || /secret/.test(key)) {
           (obj as FormData | URLSearchParams).set(key, REDACT);
         }
       });
@@ -639,6 +654,26 @@ export function defaultErrorRedactor<
       if ('client_secret' in obj) {
         obj['client_secret'] = REDACT;
       }
+
+      if ('refresh_token' in obj) {
+        obj['refresh_token'] = REDACT;
+      }
+
+      if ('code' in obj) {
+        obj['code'] = REDACT;
+      }
+
+      if ('code_verifier' in obj) {
+        obj['code_verifier'] = REDACT;
+      }
+
+      if ('subject_token' in obj) {
+        obj['subject_token'] = REDACT;
+      }
+
+      if ('access_token' in obj) {
+        obj['access_token'] = REDACT;
+      }
     }
   }
 
@@ -651,12 +686,10 @@ export function defaultErrorRedactor<
     redactString(data.config, 'body');
     redactObject(data.config.body);
 
-    if (data.config.url.searchParams.has('token')) {
-      data.config.url.searchParams.set('token', REDACT);
-    }
-
-    if (data.config.url.searchParams.has('client_secret')) {
-      data.config.url.searchParams.set('client_secret', REDACT);
+    for (const param of ['token', 'client_secret', 'key', 'access_token']) {
+      if (data.config.url.searchParams.has(param)) {
+        data.config.url.searchParams.set(param, REDACT);
+      }
     }
   }
 
