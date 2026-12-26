@@ -12,8 +12,11 @@
 // limitations under the License.
 
 import assert from 'assert';
+import http from 'http';
+import {AddressInfo} from 'net';
 import nock from 'nock';
-import {describe, it, afterEach} from 'mocha';
+import {Readable} from 'stream';
+import {describe, it, before, after, beforeEach, afterEach} from 'mocha';
 import {Gaxios, GaxiosError, GaxiosOptions, request} from '../src/index.js';
 
 nock.disableNetConnect();
@@ -454,5 +457,135 @@ describe('🛸 retry & exponential backoff', () => {
       },
     );
     assert.strictEqual(calls, 1);
+  });
+});
+
+describe('↩️ retry with a streamed request body', () => {
+  let server: http.Server;
+  let baseUrl: string;
+  let received: number[];
+  let statuses: number[];
+  let prevNoProxy: string | undefined;
+
+  before(async () => {
+    server = http.createServer(async (req, res) => {
+      let bytes = 0;
+      for await (const chunk of req) {
+        bytes += (chunk as Buffer).length;
+      }
+      received.push(bytes);
+      res.writeHead(statuses.shift() ?? 200, {
+        'content-type': 'application/json',
+      });
+      res.end('{}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    prevNoProxy = process.env.NO_PROXY;
+    process.env.NO_PROXY = '127.0.0.1';
+    nock.enableNetConnect('127.0.0.1');
+  });
+
+  after(async () => {
+    nock.disableNetConnect();
+    if (prevNoProxy === undefined) {
+      delete process.env.NO_PROXY;
+    } else {
+      process.env.NO_PROXY = prevNoProxy;
+    }
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  beforeEach(() => {
+    received = [];
+    statuses = [];
+  });
+
+  it('should not retry a PUT whose stream body has already been sent', async () => {
+    statuses = [503, 200];
+    const text = 'the only copy of the report';
+    await assert.rejects(
+      request({
+        url: `${baseUrl}/upload`,
+        method: 'PUT',
+        retry: true,
+        noProxy: ['127.0.0.1'],
+        retryConfig: {retryDelay: 1},
+        data: Readable.from([Buffer.from(text)]),
+      }),
+      (err: GaxiosError) => {
+        assert.strictEqual(err.status, 503);
+        assert.strictEqual(err.config.retryConfig?.currentRetryAttempt, 0);
+        return true;
+      },
+    );
+    assert.deepStrictEqual(received, [text.length]);
+  });
+
+  it('should not retry a PUT whose multipart body has already been sent', async () => {
+    statuses = [503, 200];
+    const text = 'the only copy of the report';
+    await assert.rejects(
+      request({
+        url: `${baseUrl}/upload`,
+        method: 'PUT',
+        retry: true,
+        noProxy: ['127.0.0.1'],
+        retryConfig: {retryDelay: 1},
+        multipart: [
+          {
+            headers: new Headers({'content-type': 'text/plain'}),
+            content: text,
+          },
+        ],
+      }),
+      (err: GaxiosError) => {
+        assert.strictEqual(err.status, 503);
+        assert.strictEqual(err.config.retryConfig?.currentRetryAttempt, 0);
+        return true;
+      },
+    );
+    assert.strictEqual(received.length, 1);
+    assert.ok(received[0] > 0);
+  });
+
+  it('should not retry a web ReadableStream body with the global fetch', async () => {
+    statuses = [503, 200];
+    const text = 'the only copy of the report';
+    await assert.rejects(
+      request({
+        url: `${baseUrl}/upload`,
+        method: 'PUT',
+        retry: true,
+        noProxy: ['127.0.0.1'],
+        retryConfig: {retryDelay: 1},
+        fetchImplementation: fetch,
+        data: Readable.toWeb(
+          Readable.from([Buffer.from(text)]),
+        ) as unknown as ReadableStream,
+      }),
+      (err: GaxiosError) => {
+        assert.strictEqual(err.status, 503);
+        assert.strictEqual(err.config.retryConfig?.currentRetryAttempt, 0);
+        return true;
+      },
+    );
+    assert.deepStrictEqual(received, [text.length]);
+  });
+
+  it('should still retry a PUT with a reusable string body', async () => {
+    statuses = [503, 200];
+    const text = 'the only copy of the report';
+    const res = await request({
+      url: `${baseUrl}/upload`,
+      method: 'PUT',
+      retry: true,
+      noProxy: ['127.0.0.1'],
+      retryConfig: {retryDelay: 1},
+      data: text,
+    });
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(received, [text.length, text.length]);
   });
 });

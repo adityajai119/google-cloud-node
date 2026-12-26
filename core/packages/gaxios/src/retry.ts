@@ -11,6 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {Readable} from 'stream';
 import {GaxiosError, RetryConfig} from './common.js';
 
 export async function getRetryConfig(err: GaxiosError) {
@@ -126,6 +127,14 @@ function shouldRetryRequest(err: GaxiosError) {
     return false;
   }
 
+  // A request body that is a stream (including a `multipart` body, which is
+  // converted to a stream when the request is prepared) is consumed by the
+  // first attempt. Retrying would send an empty body and report the server's
+  // answer to that as success, so fail with the original error instead.
+  if (isConsumedStream(err.config?.body)) {
+    return false;
+  }
+
   // Check if this error has no response (ETIMEDOUT, ENOTFOUND, etc)
   if (
     !err.response &&
@@ -167,6 +176,21 @@ function shouldRetryRequest(err: GaxiosError) {
   }
 
   return true;
+}
+
+/**
+ * Whether `body` is a stream that has already been read (or destroyed), and so
+ * cannot be sent again. `Readable.isDisturbed` handles both Node.js `Readable`
+ * streams and web `ReadableStream`s. Runtimes whose `stream` shim has no
+ * `isDisturbed` (such as the browser build) report nothing as consumed.
+ */
+function isConsumedStream(body: unknown): boolean {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    typeof Readable.isDisturbed === 'function' &&
+    Readable.isDisturbed(body as Readable)
+  );
 }
 
 /**
